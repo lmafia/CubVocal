@@ -1,0 +1,29 @@
+[project]
+name = "stick-voice-helper"
+version = "0.1.0"
+description = "Mac helper for M5Stack StickS3 voice input and approval shortcuts"
+requires-python = ">=3.11"
+dependencies = [
+  "pyserial>=3.5",
+  "websockets>=12",
+  "funasr>=1.0",
+  "torch",
+  "torchaudio",
+  "numpy",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8",
+]
+
+[project.scripts]
+stick-voice-helper = "stick_voice_helper.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
