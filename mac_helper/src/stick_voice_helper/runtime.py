@@ -1,22 +1,56 @@
 from __future__ import annotations
 
+from typing import Callable
+
 from stick_voice_helper.actions import ActionRunner, handle_button_event
 from stick_voice_helper.asr import AsrBackend
 from stick_voice_helper.protocol import AudioStart, AudioStop, ControlMessage, ButtonEvent
 from stick_voice_helper.session import CompletedAudio, DeviceSession
 
 
+def make_serial_status_fn(serial_port) -> Callable[[str], None]:
+    """Create a status sender callable for USB serial."""
+    def send_status(state: str) -> None:
+        msg = f'{{"type":"status","state":"{state}"}}\n'
+        serial_port.write(msg.encode("utf-8"))
+    return send_status
+
+
+def make_ws_status_fn(websocket) -> Callable[[str], None]:
+    """Create a status sender callable for WebSocket.
+
+    Uses run_coroutine_threadsafe so it works from any thread
+    (e.g. when called inside run_in_executor for blocking ASR).
+    """
+    import asyncio
+    import json
+
+    loop = asyncio.get_running_loop()
+    msg_template = '{{"type":"status","state":"{}"}}'
+
+    def send_status(state: str) -> None:
+        asyncio.run_coroutine_threadsafe(
+            websocket.send(msg_template.format(state)),
+            loop,
+        )
+    return send_status
+
+
 class BotRuntime:
-    def __init__(self, action_runner: ActionRunner, asr_backend: AsrBackend, serial_port=None):
+    def __init__(
+        self,
+        action_runner: ActionRunner,
+        asr_backend: AsrBackend,
+        send_status_fn: Callable[[str], None] | None = None,
+    ):
         self.action_runner = action_runner
         self.asr_backend = asr_backend
         self.session = DeviceSession()
-        self._serial_port = serial_port
+        self._send_status_fn = send_status_fn
 
     def _send_status(self, state: str) -> None:
-        if self._serial_port is not None:
-            msg = f'{{"type":"status","state":"{state}"}}\n'
-            self._serial_port.write(msg.encode("utf-8"))
+        if self._send_status_fn is not None:
+            self._send_status_fn(state)
 
     def handle_control(self, message: ControlMessage) -> CompletedAudio | None:
         if isinstance(message, ButtonEvent):

@@ -40,9 +40,24 @@ class AudioChunk:
 @dataclass(frozen=True)
 class DeviceStatus:
     state: str
+    battery: int = -1
+    brightness: int = -1
 
 
-ControlMessage = Hello | ButtonEvent | AudioStart | AudioStop | AudioChunk | DeviceStatus
+@dataclass(frozen=True)
+class WifiConfig:
+    wifi_ssid: str
+    wifi_password: str
+    server_host: str
+    server_port: int
+
+
+@dataclass(frozen=True)
+class ConfigAck:
+    status: str
+
+
+ControlMessage = Hello | ButtonEvent | AudioStart | AudioStop | AudioChunk | DeviceStatus | WifiConfig | ConfigAck
 
 
 def parse_json_message(raw: str) -> ControlMessage:
@@ -74,7 +89,20 @@ def parse_json_message(raw: str) -> ControlMessage:
     if message_type == "audio_chunk":
         return AudioChunk(byte_count=_required_positive_int(payload, "bytes"))
     if message_type == "status":
-        return DeviceStatus(state=_required_str(payload, "state"))
+        return DeviceStatus(
+            state=_required_str(payload, "state"),
+            battery=payload.get("battery", -1),
+            brightness=payload.get("brightness", -1),
+        )
+    if message_type == "config":
+        return WifiConfig(
+            wifi_ssid=_required_str(payload, "wifi_ssid"),
+            wifi_password=_required_str(payload, "wifi_password"),
+            server_host=_required_str(payload, "server_host"),
+            server_port=_required_int(payload, "server_port"),
+        )
+    if message_type == "config_ack":
+        return ConfigAck(status=_required_str(payload, "status"))
 
     raise ProtocolError(f"unknown message type: {message_type}")
 

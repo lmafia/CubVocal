@@ -1,10 +1,11 @@
 #pragma once
 
 #include <Arduino.h>
+#include "Transport.h"
 
-class SerialProtocol {
+class DeviceProtocol {
  public:
-  explicit SerialProtocol(Print& serial);
+  explicit DeviceProtocol(Transport& transport);
 
   void sendHello();
   void sendButton(const char* event);
@@ -12,7 +13,8 @@ class SerialProtocol {
   void sendAudioChunk(const int16_t* samples, size_t sample_count);
   void sendAudioStop();
   void sendStatus(const char* state);
+  void sendStatusWithBattery(const char* state, int battery, int brightness);
 
  private:
-  Print& serial_;
+  Transport& transport_;
 };

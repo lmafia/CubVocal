@@ -8,9 +8,9 @@ import sys
 from collections.abc import Awaitable, Callable
 
 from stick_voice_helper.actions import MacOsActionRunner
-from stick_voice_helper.asr import SenseVoiceAsrBackend
+from stick_voice_helper.asr import AsrBackend, SenseVoiceAsrBackend
 from stick_voice_helper.protocol import ProtocolError, parse_json_message
-from stick_voice_helper.runtime import BotRuntime
+from stick_voice_helper.runtime import BotRuntime, make_ws_status_fn
 from stick_voice_helper.serial_transport import SerialPortConfig, find_default_port, run_serial_loop
 from stick_voice_helper.session import CompletedAudio, DeviceSession
 
@@ -24,10 +24,21 @@ def build_parser() -> argparse.ArgumentParser:
     serial.add_argument("--port", default=None)
     serial.add_argument("--baud", type=int, default=115200)
     serial.add_argument("--language", default="zh")
+    serial.add_argument("--config-port", type=int, default=8080,
+                        help="HTTP config page port (0 to disable)")
 
     websocket = subcommands.add_parser("websocket", help="Run WebSocket helper")
-    websocket.add_argument("--host", default="127.0.0.1")
+    websocket.add_argument("--host", default="0.0.0.0")
     websocket.add_argument("--port", type=int, default=8765)
+    websocket.add_argument("--language", default="zh")
+    websocket.add_argument("--config-port", type=int, default=8080)
+
+    config = subcommands.add_parser("config", help="Push WiFi config to device over serial")
+    config.add_argument("--port", default=None, help="Serial port")
+    config.add_argument("--ssid", required=True, help="WiFi SSID")
+    config.add_argument("--password", required=True, help="WiFi password")
+    config.add_argument("--host", required=True, help="Server host (this Mac's IP)")
+    config.add_argument("--server-port", type=int, default=8765, help="WebSocket server port")
 
     doctor = subcommands.add_parser("doctor", help="Check local helper dependencies")
     return parser
@@ -35,26 +46,85 @@ def build_parser() -> argparse.ArgumentParser:
 
 async def handle_client(
     websocket,
-    session_factory: Callable[[], DeviceSession] = DeviceSession,
+    language: str = "zh",
 ) -> None:
-    session = session_factory()
+    """Handle a WebSocket connection from a StickS3 device."""
+    send_status_fn = make_ws_status_fn(websocket)
+    runtime = BotRuntime(
+        action_runner=MacOsActionRunner(),
+        asr_backend=SenseVoiceAsrBackend(language=language),
+        send_status_fn=send_status_fn,
+    )
 
-    async for frame in websocket:
-        if isinstance(frame, str):
-            await _handle_text_frame(websocket.send, session, frame)
-            continue
+    # Extract device IP from WebSocket connection
+    device_ip = ""
+    try:
+        ra = websocket.remote_address
+        if ra:
+            device_ip = ra[0] if isinstance(ra, (list, tuple)) else str(ra)
+    except Exception:
+        pass
+    print(f"[ws] device connected from {device_ip or 'unknown'}")
 
-        if isinstance(frame, bytes):
-            session.handle_binary(frame)
+    try:
+        from stick_voice_helper.web_config import ws_device_connected, ws_device_disconnected
+        ws_device_connected(device_name="", firmware="", ws=websocket)
+    except ImportError:
+        ws_device_disconnected = None
+
+    try:
+        async for frame in websocket:
+            if isinstance(frame, str):
+                try:
+                    message = parse_json_message(frame)
+                except ProtocolError as exc:
+                    await websocket.send(json.dumps({
+                        "type": "status", "state": "error",
+                        "message": str(exc)
+                    }, separators=(",", ":")))
+                    continue
+
+                # Track device info from hello messages
+                try:
+                    from stick_voice_helper.protocol import Hello, DeviceStatus
+                    from stick_voice_helper.web_config import ws_device_connected as _wsc
+                    from stick_voice_helper.web_config import ws_update_device_state
+                    if isinstance(message, Hello):
+                        _wsc(device_name=message.device, firmware=message.firmware, ws=websocket)
+                    elif isinstance(message, DeviceStatus):
+                        ws_update_device_state(state=message.state, battery=message.battery, brightness=message.brightness)
+                except (ImportError, Exception):
+                    pass
+
+                # Run blocking ASR in executor to avoid blocking the event loop
+                loop = asyncio.get_event_loop()
+                await loop.run_in_executor(None, runtime.handle_control, message)
+
+            elif isinstance(frame, bytes):
+                runtime.handle_binary(frame)
+
+    except Exception as exc:
+        print(f"[ws] connection error: {exc}")
+    finally:
+        print("[ws] device disconnected")
+        if ws_device_disconnected:
+            try:
+                from stick_voice_helper.web_config import ws_device_disconnected as _wsd
+                _wsd()
+            except ImportError:
+                pass
 
 
-async def serve_forever(host: str, port: int) -> None:
+async def serve_forever(host: str, port: int, language: str = "zh") -> None:
     try:
         from websockets.asyncio.server import serve
     except ImportError:
         from websockets.server import serve
 
-    async with serve(handle_client, host, port):
+    async with serve(
+        lambda ws: handle_client(ws, language=language),
+        host, port
+    ):
         print(f"stick-voice-helper listening on ws://{host}:{port}")
         await asyncio.Future()
 
@@ -87,6 +157,26 @@ async def _send_json(send: Callable[[str], Awaitable[None]], payload: dict) -> N
     await send(json.dumps(payload, separators=(",", ":")))
 
 
+def _start_config_server_thread(port: int):
+    """Start the HTTP config server in a background thread."""
+    import threading
+
+    def _run():
+        import asyncio
+        try:
+            from stick_voice_helper.web_config import start_config_server
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(start_config_server(port=port))
+            loop.run_forever()
+        except Exception as exc:
+            print(f"[config] HTTP server error: {exc}")
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    return t
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.once:
@@ -94,7 +184,19 @@ def main(argv: list[str] | None = None) -> int:
 
     command = args.command or "websocket"
     if command == "websocket":
-        asyncio.run(serve_forever(args.host, args.port))
+        async def run_all():
+            # Start config HTTP server if available
+            try:
+                from stick_voice_helper.web_config import start_config_server
+                await asyncio.gather(
+                    serve_forever(args.host, args.port, language=args.language),
+                    start_config_server(port=args.config_port),
+                )
+            except ImportError:
+                # web_config not available, just run WS server
+                await serve_forever(args.host, args.port, language=args.language)
+
+        asyncio.run(run_all())
         return 0
 
     if command == "serial":
@@ -102,13 +204,63 @@ def main(argv: list[str] | None = None) -> int:
             action_runner=MacOsActionRunner(),
             asr_backend=SenseVoiceAsrBackend(language=args.language),
         )
-        run_serial_loop(SerialPortConfig(port=args.port, baud=args.baud), runtime)
+
+        # Start HTTP config server in background thread if enabled
+        config_thread = None
+        if args.config_port > 0:
+            config_thread = _start_config_server_thread(args.config_port)
+
+        try:
+            run_serial_loop(
+                SerialPortConfig(port=args.port, baud=args.baud),
+                runtime,
+            )
+        finally:
+            pass
         return 0
+
+    if command == "config":
+        return _run_config(args)
 
     if command == "doctor":
         return run_doctor()
 
     raise SystemExit(f"unknown command: {command}")
+
+
+def _run_config(args) -> int:
+    """Push WiFi config to device over USB serial."""
+    try:
+        import serial as pyserial
+    except ImportError:
+        print("pyserial is required for config mode. pip install pyserial")
+        return 1
+
+    port = args.port or find_default_port()
+    if not port:
+        print("No serial port found. Connect device via USB.")
+        return 1
+
+    config_msg = json.dumps({
+        "type": "config",
+        "wifi_ssid": args.ssid,
+        "wifi_password": args.password,
+        "server_host": args.host,
+        "server_port": args.server_port,
+    }, separators=(",", ":"))
+
+    print(f"Sending config to {port}...")
+    with pyserial.Serial(port, 115200, timeout=5) as s:
+        s.write((config_msg + "\n").encode("utf-8"))
+        # Wait for ack
+        line = s.readline().decode("utf-8").strip()
+        if "config_saved" in line or "config_ack" in line:
+            print(f"Config saved! Device will reboot and connect to WiFi '{args.ssid}'")
+            print(f"Server: {args.host}:{args.server_port}")
+            return 0
+        else:
+            print(f"No ack received. Response: {line}")
+            return 1
 
 
 def run_doctor() -> int:

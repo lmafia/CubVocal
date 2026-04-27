@@ -42,11 +42,14 @@ python -m pytest tests/test_actions.py::test_handle_approval_yes
 # Download whisper.cpp ASR model
 ./.venv/bin/python -m stick_voice_helper.server download-model --model small
 
-# Run USB serial helper (main workflow)
+# Run USB serial helper (includes HTTP config page on :8080)
 ./.venv/bin/python -m stick_voice_helper.server serial
 
-# Run WebSocket server (Wi-Fi mode)
+# Run WebSocket server (Wi-Fi mode, includes HTTP config page on :8080)
 ./.venv/bin/python -m stick_voice_helper.server websocket
+
+# Push WiFi config to device over USB serial
+./.venv/bin/python -m stick_voice_helper.server config --ssid "MyWiFi" --password "pass" --host "192.168.1.100"
 ```
 
 ### Firmware
@@ -62,39 +65,49 @@ pio device monitor # serial monitor
 
 ### Firmware (C++, PlatformIO + Arduino)
 
-`main.cpp` orchestrates four modules:
-- **ButtonGestures** — single-click (approval_yes), long-press (approval_no), double-click (toggle recording)
+`main.cpp` orchestrates five modules:
+- **ButtonGestures** — single-click (toggle recording), double-click (approval_yes), long-press (approval_no)
 - **AudioCapture** — 16 kHz, 16-bit mono PCM from M5Unified mic
-- **SerialProtocol** — sends JSON control messages and binary PCM chunks over USB serial
-- **DisplayUi** — shows state on the StickS3 screen
+- **DeviceProtocol** — sends JSON control messages and binary PCM chunks over a `Transport`
+- **Transport** — abstract interface with `SerialTransport` (USB) and `WebSocketTransport` (WiFi) implementations
+- **WifiConfig** — NVS storage for WiFi credentials (Preferences library)
+- **DisplayUi** — shows state on the StickS3 screen (including WiFi connection states)
 
 Max recording duration: 15 seconds. Device auto-stops at the limit.
+
+**Boot mode selection**: Device checks NVS at boot. If WiFi config exists → `WebSocketTransport`, otherwise → `SerialTransport`. Hold front button during boot to clear WiFi config and force serial mode.
 
 ### Mac Helper (Python 3.11+)
 
 Core modules:
-- **protocol.py** — JSON message parsing into typed dataclasses (`Hello`, `ButtonEvent`, `AudioStart`, `AudioStop`, `AudioChunk`, `DeviceStatus`). Union type `ControlMessage`.
+- **protocol.py** — JSON message parsing into typed dataclasses (`Hello`, `ButtonEvent`, `AudioStart`, `AudioStop`, `AudioChunk`, `DeviceStatus`, `WifiConfig`, `ConfigAck`). Union type `ControlMessage`.
 - **session.py** — `DeviceSession` state machine: accumulates binary PCM between `audio_start`/`audio_stop`, produces `CompletedAudio`. `ActionHandler` protocol for button callbacks.
-- **serial_transport.py** — `SerialFrameReader` reads JSON lines and binary payloads from pyserial. `find_default_port()` scans `/dev/cu.usbmodem*`.
-- **runtime.py** — `BotRuntime` wires `DeviceSession` + `ActionRunner` + `AsrBackend`. On completed audio, transcribes and pastes. On button events, dispatches immediately.
+- **serial_transport.py** — `SerialFrameReader` reads JSON lines and binary payloads from pyserial. `find_default_port()` scans `/dev/cu.usbmodem*`. Wires `serial_bridge` for HTTP config page.
+- **runtime.py** — `BotRuntime` wires `DeviceSession` + `ActionRunner` + `AsrBackend`. Takes `send_status_fn` callable (works with both serial and WebSocket). On completed audio, transcribes and pastes. On button events, dispatches immediately.
+- **transport.py** — `StatusSender` protocol with `SerialStatusSender` and `WebSocketStatusSender` implementations.
 - **actions.py** — `ActionRunner` protocol with `MacOsActionRunner` (uses osascript/pbcopy) and `ActionRecorder` (test double).
 - **asr.py** — `AsrBackend` protocol with `WhisperCppBackend` (writes temp WAV, invokes `whisper-cli`) and `FakeAsrBackend` (test double).
-- **server.py** — CLI entry point. Subcommands: `serial`, `websocket`, `doctor`, `download-model`.
+- **web_config.py** — aiohttp HTTP config page. Shows device connection mode (USB/WiFi), allows editing WiFi credentials, pushes config to device via serial or WebSocket. `SerialBridge` for thread-safe serial access.
+- **server.py** — CLI entry point. Subcommands: `serial`, `websocket`, `config`, `doctor`.
 
 ### Key Design Points
 
 - `ActionRunner` and `AsrBackend` are structural subtypes (Protocol classes), not ABCs. Test doubles (`ActionRecorder`, `FakeAsrBackend`) duck-type without explicit inheritance.
 - `MacOsActionRunner` and `WhisperCppBackend` accept an injectable `command_runner` parameter (default `subprocess.run`) for testability.
-- WebSocket mode is simpler (no ASR, no actions) — just echoes state back. Full functionality is in serial mode.
+- Both serial and WebSocket modes have full functionality (ASR + actions + status feedback).
+- `BotRuntime` uses `send_status_fn` callable instead of raw serial port — both serial and WebSocket inject their own sender.
+- Firmware `Transport` abstract class allows serial/WebSocket to be swapped at boot based on NVS config.
 - pytest `pythonpath = ["src"]` so tests import directly from module names without installation.
 
-## Button Mappings (Serial Mode)
+## Button Mappings
 
 | Gesture     | Action                                |
 |-------------|---------------------------------------|
-| Single click | Send `y` + Enter (approval yes)      |
-| Long press   | Send `n` + Enter (approval no)       |
-| Double click | Toggle voice capture → ASR → paste   |
+| Single click | Toggle voice capture → ASR → paste   |
+| Double click | Send `approval_yes`                   |
+| Long press   | Send `approval_no`                    |
+| Side button (BtnB) | Send `enter`                   |
+| Hold front button at boot | Clear WiFi config, force serial mode |
 
 ## macOS Requirements
 
