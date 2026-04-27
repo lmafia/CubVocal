@@ -110,6 +110,12 @@ class SerialBridge:
             if brightness >= 0:
                 self.brightness = brightness
 
+    def update_battery_brightness(self, battery: int, brightness: int) -> None:
+        """Update battery and brightness from device status (always, even if -1)."""
+        with self._lock:
+            self.battery = battery
+            self.brightness = brightness
+
     def send_brightness(self, value: int) -> bool:
         """Send brightness command to device over serial."""
         with self._lock:
@@ -205,10 +211,8 @@ def ws_update_device_state(state: str = "", battery: int = -1, brightness: int =
     global _ws_device_info
     if state:
         _ws_device_info["state"] = state
-    if battery >= 0:
-        _ws_device_info["battery"] = battery
-    if brightness >= 0:
-        _ws_device_info["brightness"] = brightness
+    _ws_device_info["battery"] = battery
+    _ws_device_info["brightness"] = brightness
 
 
 def ws_device_disconnected() -> None:

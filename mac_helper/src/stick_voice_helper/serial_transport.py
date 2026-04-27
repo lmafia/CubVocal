@@ -122,7 +122,8 @@ def run_serial_loop(config: SerialPortConfig, runtime, stop_after: int | None = 
                             state="connected",
                         )
                     elif isinstance(frame, DeviceStatus):
-                        serial_bridge.update_device_info(state=frame.state, battery=frame.battery, brightness=frame.brightness)
+                        serial_bridge.update_device_info(state=frame.state)
+                        serial_bridge.update_battery_brightness(frame.battery, frame.brightness)
                 except ImportError:
                     pass
                 runtime.handle_control(frame)

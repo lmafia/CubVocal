@@ -164,14 +164,14 @@ static uint16_t indicatorColor(LinkIndicatorState state) {
 }
 
 void DisplayUi::drawLinkIndicators() {
-  M5.Display.fillRect(22, 9, 4, 4, indicatorColor(wifi_indicator_));
-  M5.Display.fillRect(29, 9, 4, 4, indicatorColor(serial_indicator_));
+  M5.Display.fillRect(23, 9, 4, 4, indicatorColor(wifi_indicator_));
+  M5.Display.fillRect(30, 9, 4, 4, indicatorColor(serial_indicator_));
 }
 
 void DisplayUi::drawBatteryIndicator() {
   for (int row = 0; row < 4; row++) {
-    int src_idx = (9 + row) * 135 + 109;
-    M5.Display.pushImage(109, 9 + row, 8, 1, &bg_base[src_idx]);
+    int src_idx = (9 + row) * 135 + 110;
+    M5.Display.pushImage(110, 9 + row, 8, 1, &bg_base[src_idx]);
   }
   if (battery_percent_ < 0) return;
   int cells = 1;
@@ -179,7 +179,7 @@ void DisplayUi::drawBatteryIndicator() {
   else if (battery_percent_ > 33) cells = 2;
   uint16_t color = (cells == 1) ? 0xDA8A : 0x9E2D;
   for (int cell = 0; cell < cells; cell++) {
-    M5.Display.fillRect(109 + cell * 3, 9, 2, 4, color);
+    M5.Display.fillRect(110 + cell * 3, 9, 2, 4, color);
   }
 }
 

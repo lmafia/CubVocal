@@ -265,7 +265,8 @@ static const char* uiStateStr(UiState s) {
 
 void sendUiStateStatus(UiState state) {
   if (protocol == nullptr) return;
-  protocol->sendStatus(uiStateStr(state));
+  int battery = M5.Power.getBatteryLevel();
+  protocol->sendStatusWithBattery(uiStateStr(state), battery, current_brightness);
 }
 
 void checkBattery() {
@@ -367,6 +368,7 @@ void setup() {
 
   protocol = new DeviceProtocol(*transport);
   ui.setStateChangedCallback(sendUiStateStatus);
+  ui.setBatteryLevel(M5.Power.getBatteryLevel());
   protocol->sendHello();
   sendUiStateStatus(ui.state());
   last_activity_ms = millis();
