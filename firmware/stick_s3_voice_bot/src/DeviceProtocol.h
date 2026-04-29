@@ -14,6 +14,8 @@ class DeviceProtocol {
   void sendAudioStop();
   void sendStatus(const char* state);
   void sendStatusWithBattery(const char* state, int battery, int brightness);
+  void sendOtaProgress(int progress);
+  void sendOtaError(const char* message);
 
  private:
   Transport& transport_;

@@ -92,7 +92,12 @@ async def handle_client(
                     if isinstance(message, Hello):
                         _wsc(device_name=message.device, firmware=message.firmware, ws=websocket)
                     elif isinstance(message, DeviceStatus):
-                        ws_update_device_state(state=message.state, battery=message.battery, brightness=message.brightness)
+                        ws_update_device_state(
+                            state=message.state,
+                            battery=message.battery,
+                            brightness=message.brightness,
+                            ota_progress=message.ota_progress,
+                        )
                 except (ImportError, Exception):
                     pass
 

@@ -6,6 +6,7 @@
 #include "DeviceProtocol.h"
 #include "DeviceSettings.h"
 #include "DisplayUi.h"
+#include "OtaHandler.h"
 #include "SerialTransport.h"
 #include "WebSocketTransport.h"
 #include "WifiConfig.h"
@@ -19,6 +20,7 @@ DeviceSettingsData settings;
 
 Transport* transport = nullptr;
 DeviceProtocol* protocol = nullptr;
+OtaHandler* otaHandler = nullptr;
 
 bool recording = false;
 uint32_t recording_started_ms = 0;
@@ -138,6 +140,21 @@ void handleIncomingMessage(const char* raw) {
   String line(raw);
   line.trim();
   if (line.length() == 0) return;
+
+  if (otaHandler != nullptr && otaHandler->handleMessage(line)) {
+    if (otaHandler->isActive()) {
+      if (recording) {
+        recording = false;
+        while (M5.Mic.isRecording()) {
+          M5.delay(1);
+        }
+        audio.end();
+      }
+      ui.setOtaProgress(otaHandler->progress());
+      ui.setState(UiState::Update);
+    }
+    return;
+  }
 
   // Handle config message from Mac
   if (line.indexOf("\"type\":\"config\"") >= 0) {
@@ -367,6 +384,7 @@ void setup() {
   }
 
   protocol = new DeviceProtocol(*transport);
+  otaHandler = new OtaHandler(*protocol);
   ui.setStateChangedCallback(sendUiStateStatus);
   ui.setBatteryLevel(M5.Power.getBatteryLevel());
   protocol->sendHello();
@@ -380,6 +398,22 @@ void loop() {
 
   // Pump transport events (WS loop, serial read)
   transport->loop();
+
+  if (otaHandler != nullptr && otaHandler->isActive()) {
+    checkIncomingMessages();
+    if (wsTransport != nullptr) {
+      const uint8_t* binary = nullptr;
+      size_t binary_len = 0;
+      if (wsTransport->receiveBinary(&binary, &binary_len)) {
+        otaHandler->handleBinary(binary, binary_len);
+        wsTransport->releaseBinary();
+      }
+    }
+    ui.setOtaProgress(otaHandler->progress());
+    ui.update(0);
+    delay(10);
+    return;
+  }
 
   // WiFi disconnect watchdog: if in WiFi mode and disconnected too long, reboot to serial.
   if (wsTransport != nullptr) {

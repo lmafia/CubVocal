@@ -70,6 +70,21 @@ void WebSocketTransport::loop() {
   wsClient_.loop();
 }
 
+bool WebSocketTransport::receiveBinary(const uint8_t** data, size_t* len) {
+  if (binaryFrame_ == nullptr) return false;
+  *data = binaryFrame_;
+  *len = binaryFrameLen_;
+  return true;
+}
+
+void WebSocketTransport::releaseBinary() {
+  if (binaryFrame_ != nullptr) {
+    delete[] binaryFrame_;
+    binaryFrame_ = nullptr;
+    binaryFrameLen_ = 0;
+  }
+}
+
 void WebSocketTransport::pushMessage(const String& msg) {
   rxBuffer_[rxHead_ % kRxBufferSize] = msg;
   rxHead_++;
@@ -102,7 +117,12 @@ void WebSocketTransport::handleEvent(WStype_t type, uint8_t* payload, size_t len
       break;
 
     case WStype_BIN:
-      // Binary from Mac not expected, ignore
+      releaseBinary();
+      binaryFrame_ = new uint8_t[length];
+      if (binaryFrame_ != nullptr) {
+        memcpy(binaryFrame_, payload, length);
+        binaryFrameLen_ = length;
+      }
       break;
 
     default:

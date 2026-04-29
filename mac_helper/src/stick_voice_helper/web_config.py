@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import socket
 import threading
@@ -182,6 +183,9 @@ serial_bridge = SerialBridge()
 _ws_connections: int = 0
 _ws_device_info: dict = {}
 _ws_ref = None  # reference to active websocket for sending commands
+_ota_state: str = "idle"
+_ota_progress: int = 0
+_ota_error: str = ""
 
 
 def ws_device_connected(device_name: str = "", firmware: str = "", ws=None) -> None:
@@ -207,12 +211,20 @@ def ws_device_connected(device_name: str = "", firmware: str = "", ws=None) -> N
     _ws_device_info.setdefault("brightness", -1)
 
 
-def ws_update_device_state(state: str = "", battery: int = -1, brightness: int = -1) -> None:
-    global _ws_device_info
+def ws_update_device_state(state: str = "", battery: int = -1, brightness: int = -1, ota_progress: int = -1) -> None:
+    global _ws_device_info, _ota_state, _ota_progress
     if state:
         _ws_device_info["state"] = state
     _ws_device_info["battery"] = battery
     _ws_device_info["brightness"] = brightness
+    if ota_progress >= 0:
+        _ws_device_info["ota_progress"] = ota_progress
+        _ota_progress = ota_progress
+        _ota_state = "streaming"
+    if state == "done" and _ota_state == "streaming":
+        _ota_state = "complete"
+    elif state == "error" and _ota_state == "streaming":
+        _ota_state = "error"
 
 
 def ws_device_disconnected() -> None:
@@ -275,6 +287,78 @@ async def handle_device_config_api(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "sent": sent, "config": config})
 
 
+async def handle_ota_api(request: web.Request) -> web.Response:
+    global _ota_state, _ota_progress, _ota_error
+
+    if _ws_ref is None:
+        return web.json_response({"status": "error", "message": "No WebSocket device connected"}, status=400)
+    if _ota_state in ("uploading", "streaming"):
+        return web.json_response({"status": "error", "message": "OTA already in progress"}, status=409)
+
+    reader = await request.multipart()
+    firmware = None
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
+        if part.name == "firmware":
+            firmware = await part.read()
+            break
+
+    if not firmware:
+        return web.json_response({"status": "error", "message": "Missing firmware file"}, status=400)
+
+    version = request.query.get("version", "0.0.0")
+    sha256 = hashlib.sha256(firmware).hexdigest()
+    _ota_state = "streaming"
+    _ota_progress = 0
+    _ota_error = ""
+
+    try:
+        await _ws_ref.send(json.dumps({
+            "type": "ota_begin",
+            "size": len(firmware),
+            "sha256": sha256,
+            "version": version,
+        }, separators=(",", ":")))
+
+        chunk_size = 4096
+        for offset in range(0, len(firmware), chunk_size):
+            chunk = firmware[offset:offset + chunk_size]
+            await _ws_ref.send(json.dumps({
+                "type": "ota_chunk",
+                "offset": offset,
+                "bytes": len(chunk),
+            }, separators=(",", ":")))
+            await _ws_ref.send(chunk)
+            _ota_progress = ((offset + len(chunk)) * 100) // len(firmware)
+            await asyncio.sleep(0)
+
+        await _ws_ref.send(json.dumps({"type": "ota_end"}, separators=(",", ":")))
+        return web.json_response({
+            "status": "ok",
+            "size": len(firmware),
+            "sha256": sha256,
+            "message": "OTA firmware streamed to device",
+        })
+    except Exception as exc:
+        _ota_state = "error"
+        _ota_error = str(exc)
+        try:
+            await _ws_ref.send(json.dumps({"type": "ota_abort"}, separators=(",", ":")))
+        except Exception:
+            pass
+        return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+
+async def handle_ota_status_api(request: web.Request) -> web.Response:
+    return web.json_response({
+        "state": _ota_state,
+        "progress": _ota_progress,
+        "error": _ota_error,
+    })
+
+
 async def handle_config_api(request: web.Request) -> web.Response:
     data = await request.json()
     app = request.app
@@ -309,6 +393,11 @@ async def handle_status_api(request: web.Request) -> web.Response:
         "device_config": request.app.get("device_config", {}),
         "ws_connections": _ws_connections,
         "ws_device_info": _ws_device_info,
+        "ota": {
+            "state": _ota_state,
+            "progress": _ota_progress,
+            "error": _ota_error,
+        },
         **bridge_status,
     })
 
@@ -454,6 +543,19 @@ CONFIG_PAGE_HTML = """<!DOCTYPE html>
   <div id="settingsResult"></div>
 </div>
 
+<!-- OTA Firmware Update Card -->
+<div class="card">
+  <div class="form-title">Firmware Update</div>
+  <label>Firmware Binary (.bin)<input id="firmwareFile" type="file" accept=".bin"></label>
+  <label>Version (optional)<input id="fwVersion" placeholder="0.0.2"></label>
+  <button id="otaBtn" onclick="startOta()">Upload & Flash</button>
+  <div id="otaProgress" style="display:none; margin-top:14px;">
+    <div class="bat-bar-bg" style="width:100%"><div class="bat-bar-fill" id="otaFill" style="width:0%"></div></div>
+    <div style="text-align:center; margin-top:8px; font-size:13px; color:var(--olive);" id="otaStatus">Idle</div>
+  </div>
+  <div id="otaResult"></div>
+</div>
+
 <!-- Config Card -->
 <div class="card">
   <div class="form-title">WiFi Configuration</div>
@@ -593,6 +695,7 @@ async function checkStatus() {
     if (cfg.default_frame_ms) document.getElementById('defaultFrame').value = cfg.default_frame_ms;
     if (cfg.listen_frame_ms) document.getElementById('listenFrame').value = cfg.listen_frame_ms;
     if (cfg.sleep_frame_ms) document.getElementById('sleepFrame').value = cfg.sleep_frame_ms;
+    updateOtaStatus(d.ota || {});
     updateStatus(d);
   } catch(e) {
     document.getElementById('connLine').innerHTML = '<span class="dot dot-err"></span><span class="conn-label">Server Error</span>';
@@ -600,6 +703,54 @@ async function checkStatus() {
     document.getElementById('stateBig').textContent = '--';
     document.getElementById('stateBig').style.color = '#86868b';
   }
+}
+
+function updateOtaStatus(ota) {
+  const progressDiv = document.getElementById('otaProgress');
+  const fill = document.getElementById('otaFill');
+  const status = document.getElementById('otaStatus');
+  if (!ota || ota.state === 'idle') return;
+  progressDiv.style.display = 'block';
+  fill.style.width = (ota.progress || 0) + '%';
+  fill.style.background = ota.state === 'error' ? '#b53333' : '#6f8f6a';
+  status.textContent = ota.state + ' ' + (ota.progress || 0) + '%';
+}
+
+async function startOta() {
+  const file = document.getElementById('firmwareFile').files[0];
+  const result = document.getElementById('otaResult');
+  if (!file) {
+    result.className = 'result result-err';
+    result.textContent = 'Select a firmware.bin file first.';
+    return;
+  }
+
+  const btn = document.getElementById('otaBtn');
+  const progressDiv = document.getElementById('otaProgress');
+  const fill = document.getElementById('otaFill');
+  const status = document.getElementById('otaStatus');
+  const version = document.getElementById('fwVersion').value || '0.0.0';
+  const formData = new FormData();
+  formData.append('firmware', file);
+
+  btn.disabled = true;
+  btn.textContent = 'Uploading...';
+  progressDiv.style.display = 'block';
+  fill.style.width = '0%';
+  status.textContent = 'Uploading firmware...';
+  result.textContent = '';
+
+  try {
+    const r = await fetch('/api/ota?version=' + encodeURIComponent(version), { method: 'POST', body: formData });
+    const d = await r.json();
+    result.className = d.status === 'ok' ? 'result result-ok' : 'result result-err';
+    result.textContent = d.message || (d.status === 'ok' ? 'OTA started.' : 'OTA failed.');
+  } catch(e) {
+    result.className = 'result result-err';
+    result.textContent = 'Firmware upload failed.';
+  }
+  btn.disabled = false;
+  btn.textContent = 'Upload & Flash';
 }
 
 async function saveDeviceSettings() {
@@ -688,6 +839,8 @@ async def start_config_server(host: str = "0.0.0.0", port: int = 8080) -> None:
     app.router.add_post("/api/config", handle_config_api)
     app.router.add_post("/api/device-config", handle_device_config_api)
     app.router.add_post("/api/brightness", handle_brightness_api)
+    app.router.add_post("/api/ota", handle_ota_api)
+    app.router.add_get("/api/ota/status", handle_ota_status_api)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, host, port)

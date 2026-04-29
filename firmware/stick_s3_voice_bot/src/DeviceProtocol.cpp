@@ -43,3 +43,15 @@ void DeviceProtocol::sendStatusWithBattery(const char* state, int battery, int b
   snprintf(buf, sizeof(buf), "{\"type\":\"status\",\"state\":\"%s\",\"battery\":%d,\"brightness\":%d}", state, battery, brightness);
   transport_.sendText(buf);
 }
+
+void DeviceProtocol::sendOtaProgress(int progress) {
+  char buf[128];
+  snprintf(buf, sizeof(buf), "{\"type\":\"status\",\"state\":\"update\",\"ota_progress\":%d}", progress);
+  transport_.sendText(buf);
+}
+
+void DeviceProtocol::sendOtaError(const char* message) {
+  char buf[160];
+  snprintf(buf, sizeof(buf), "{\"type\":\"status\",\"state\":\"error\",\"message\":\"%s\"}", message);
+  transport_.sendText(buf);
+}

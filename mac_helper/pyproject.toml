@@ -19,6 +19,7 @@ dev = [
 
 [project.scripts]
 stick-voice-helper = "stick_voice_helper.server:main"
+stick-voice-helper-client = "stick_voice_helper.client:cli"
 
 [build-system]
 requires = ["hatchling"]

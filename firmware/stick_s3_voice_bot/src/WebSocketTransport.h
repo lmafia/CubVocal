@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <functional>
 #include <WiFi.h>
 #include <WebSocketsClient.h>
 #include "Transport.h"
@@ -16,6 +17,8 @@ class WebSocketTransport : public Transport {
   void sendBinary(const uint8_t* data, size_t len) override;
   bool receiveText(char* buf, size_t bufLen) override;
   void loop() override;
+  bool receiveBinary(const uint8_t** data, size_t* len);
+  void releaseBinary();
 
   // WiFi status
   bool isWifiConnected();
@@ -25,6 +28,8 @@ class WebSocketTransport : public Transport {
   WebSocketsClient wsClient_;
   bool wsConnected_ = false;
   bool wifiReady_ = false;
+  uint8_t* binaryFrame_ = nullptr;
+  size_t binaryFrameLen_ = 0;
 
   // Ring buffer for incoming text messages
   static const int kRxBufferSize = 8;

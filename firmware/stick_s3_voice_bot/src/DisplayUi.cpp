@@ -81,6 +81,13 @@ void DisplayUi::setBatteryLevel(int percent) {
   drawBatteryIndicator();
 }
 
+void DisplayUi::setOtaProgress(int percent) {
+  percent = constrain(percent, 0, 100);
+  if (ota_progress_ == percent) return;
+  ota_progress_ = percent;
+  last_draw_ms_ = 0;
+}
+
 void DisplayUi::update(int16_t level) {
   const uint32_t now_ms = millis();
   if (state_ == UiState::Yes || state_ == UiState::No ||
@@ -244,6 +251,28 @@ void DisplayUi::drawCat(uint32_t frame, int16_t level) {
     int sprite_frame = frame % kDoneSpriteFrames;
     const uint16_t* src = cat_done_sprite + sprite_frame * kDoneSpriteFrameW * kDoneSpriteFrameH;
     M5.Display.pushImage(sprite_x, sprite_y, kDoneSpriteFrameW, kDoneSpriteFrameH, src);
+    return;
+  }
+
+  if (state_ == UiState::Update) {
+    const int bar_x = CX - 40;
+    const int bar_y = CY - 4;
+    const int bar_w = 80;
+    const int bar_h = 12;
+    M5.Display.fillRoundRect(bar_x, bar_y, bar_w, bar_h, 4, TFT_DARKGREY);
+    int fill_w = (bar_w - 4) * ota_progress_ / 100;
+    if (fill_w > 0) {
+      M5.Display.fillRoundRect(bar_x + 2, bar_y + 2, fill_w, bar_h - 4, 2, 0x9E2D);
+    }
+    M5.Display.setTextDatum(middle_center);
+    M5.Display.setFont(&fonts::Font0);
+    M5.Display.setTextSize(2);
+    M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+    char pct[8];
+    snprintf(pct, sizeof(pct), "%d%%", ota_progress_);
+    M5.Display.drawString(pct, CX, CY + 22);
+    M5.Display.setTextSize(1);
+    M5.Display.drawString("Updating", CX, CY + 40);
     return;
   }
 

@@ -43,6 +43,7 @@ class DisplayUi {
   void setWifiInfo(const char* ssid, const char* ip);
   void setLinkIndicators(LinkIndicatorState wifi, LinkIndicatorState serial);
   void setBatteryLevel(int percent);
+  void setOtaProgress(int percent);
   void setStateChangedCallback(void (*callback)(UiState state));
 
  private:
@@ -58,6 +59,7 @@ class DisplayUi {
   LinkIndicatorState wifi_indicator_ = LinkIndicatorState::Disabled;
   LinkIndicatorState serial_indicator_ = LinkIndicatorState::Disabled;
   int battery_percent_ = -1;
+  int ota_progress_ = 0;
   char wifiSsid_[33] = {};
   char wifiIp_[20] = {};
 

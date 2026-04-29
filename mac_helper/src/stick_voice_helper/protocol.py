@@ -42,6 +42,7 @@ class DeviceStatus:
     state: str
     battery: int = -1
     brightness: int = -1
+    ota_progress: int = -1
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,30 @@ class ConfigAck:
     status: str
 
 
-ControlMessage = Hello | ButtonEvent | AudioStart | AudioStop | AudioChunk | DeviceStatus | WifiConfig | ConfigAck
+@dataclass(frozen=True)
+class OtaBegin:
+    size: int
+    sha256: str
+    version: str
+
+
+@dataclass(frozen=True)
+class OtaChunk:
+    offset: int
+    byte_count: int
+
+
+@dataclass(frozen=True)
+class OtaEnd:
+    pass
+
+
+@dataclass(frozen=True)
+class OtaAbort:
+    pass
+
+
+ControlMessage = Hello | ButtonEvent | AudioStart | AudioStop | AudioChunk | DeviceStatus | WifiConfig | ConfigAck | OtaBegin | OtaChunk | OtaEnd | OtaAbort
 
 
 def parse_json_message(raw: str) -> ControlMessage:
@@ -93,6 +117,7 @@ def parse_json_message(raw: str) -> ControlMessage:
             state=_required_str(payload, "state"),
             battery=payload.get("battery", -1),
             brightness=payload.get("brightness", -1),
+            ota_progress=payload.get("ota_progress", -1),
         )
     if message_type == "config":
         return WifiConfig(
@@ -103,6 +128,21 @@ def parse_json_message(raw: str) -> ControlMessage:
         )
     if message_type == "config_ack":
         return ConfigAck(status=_required_str(payload, "status"))
+    if message_type == "ota_begin":
+        return OtaBegin(
+            size=_required_positive_int(payload, "size"),
+            sha256=_required_str(payload, "sha256"),
+            version=_required_str(payload, "version"),
+        )
+    if message_type == "ota_chunk":
+        return OtaChunk(
+            offset=_required_int(payload, "offset"),
+            byte_count=_required_positive_int(payload, "bytes"),
+        )
+    if message_type == "ota_end":
+        return OtaEnd()
+    if message_type == "ota_abort":
+        return OtaAbort()
 
     raise ProtocolError(f"unknown message type: {message_type}")
 
