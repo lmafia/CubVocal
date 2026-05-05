@@ -14,6 +14,7 @@ class AudioCapture {
   bool begin();
   void end();
   bool isEnabled() const;
+  bool isActive() const { return mic_active_; }
   bool recordFrame();
   const int16_t* samples() const;
   size_t sampleCount() const;
@@ -27,5 +28,6 @@ class AudioCapture {
   int16_t level_ = 0;
   uint32_t silence_started_ms_ = 0;
   bool was_silent_ = false;
+  bool mic_active_ = false;
 };
 

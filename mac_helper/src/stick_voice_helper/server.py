@@ -9,10 +9,48 @@ from collections.abc import Awaitable, Callable
 
 from stick_voice_helper.actions import MacOsActionRunner
 from stick_voice_helper.asr import AsrBackend, SenseVoiceAsrBackend
-from stick_voice_helper.protocol import ProtocolError, parse_json_message
+from stick_voice_helper.protocol import Hello, ProtocolError, parse_json_message
 from stick_voice_helper.runtime import BotRuntime, make_ws_status_fn
 from stick_voice_helper.serial_transport import SerialPortConfig, find_default_port, run_serial_loop
 from stick_voice_helper.session import CompletedAudio, DeviceSession
+
+
+# ---------------------------------------------------------------------------
+# Mode manager — shared between serial loop, WS handler, and web config
+# ---------------------------------------------------------------------------
+
+_current_mode: dict[str, str] = {"mode": "serial"}
+
+
+def get_mode() -> str:
+    return _current_mode["mode"]
+
+
+def set_mode(mode: str) -> None:
+    if mode not in ("serial", "websocket"):
+        raise ValueError(f"invalid mode: {mode}")
+    _current_mode["mode"] = mode
+
+
+class ModeAwareStatusSender:
+    """Routes ``send_status`` calls to whichever transport is currently active."""
+
+    def __init__(self) -> None:
+        self._serial_send: Callable[[str], None] | None = None
+        self._ws_send: Callable[[str], None] | None = None
+
+    def set_serial(self, send_fn: Callable[[str], None]) -> None:
+        self._serial_send = send_fn
+
+    def set_ws(self, send_fn: Callable[[str], None]) -> None:
+        self._ws_send = send_fn
+
+    def send_status(self, state: str) -> None:
+        m = _current_mode["mode"]
+        if m == "serial" and self._serial_send is not None:
+            self._serial_send(state)
+        elif m == "websocket" and self._ws_send is not None:
+            self._ws_send(state)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,14 +85,20 @@ def build_parser() -> argparse.ArgumentParser:
 async def handle_client(
     websocket,
     language: str = "zh",
+    runtime: BotRuntime | None = None,
+    mode_sender: ModeAwareStatusSender | None = None,
 ) -> None:
     """Handle a WebSocket connection from a StickS3 device."""
-    send_status_fn = make_ws_status_fn(websocket)
-    runtime = BotRuntime(
-        action_runner=MacOsActionRunner(),
-        asr_backend=SenseVoiceAsrBackend(language=language),
-        send_status_fn=send_status_fn,
-    )
+    if mode_sender is not None:
+        # Unified mode: wire WS sender into the shared mode-aware sender.
+        mode_sender.set_ws(make_ws_status_fn(websocket))
+    if runtime is None:
+        send_status_fn = make_ws_status_fn(websocket)
+        runtime = BotRuntime(
+            action_runner=MacOsActionRunner(),
+            asr_backend=SenseVoiceAsrBackend(language=language),
+            send_status_fn=send_status_fn,
+        )
 
     # Extract device IP from WebSocket connection
     device_ip = ""
@@ -86,10 +130,11 @@ async def handle_client(
 
                 # Track device info from hello messages
                 try:
-                    from stick_voice_helper.protocol import Hello, DeviceStatus
+                    from stick_voice_helper.protocol import DeviceStatus
                     from stick_voice_helper.web_config import ws_device_connected as _wsc
                     from stick_voice_helper.web_config import ws_update_device_state
                     if isinstance(message, Hello):
+                        set_mode("websocket")
                         _wsc(device_name=message.device, firmware=message.firmware, ws=websocket)
                     elif isinstance(message, DeviceStatus):
                         ws_update_device_state(
@@ -115,19 +160,25 @@ async def handle_client(
         if ws_device_disconnected:
             try:
                 from stick_voice_helper.web_config import ws_device_disconnected as _wsd
-                _wsd()
+                _wsd(websocket)
             except ImportError:
                 pass
 
 
-async def serve_forever(host: str, port: int, language: str = "zh") -> None:
+async def serve_forever(
+    host: str,
+    port: int,
+    language: str = "zh",
+    runtime: BotRuntime | None = None,
+    mode_sender: ModeAwareStatusSender | None = None,
+) -> None:
     try:
         from websockets.asyncio.server import serve
     except ImportError:
         from websockets.server import serve
 
     async with serve(
-        lambda ws: handle_client(ws, language=language),
+        lambda ws: handle_client(ws, language=language, runtime=runtime, mode_sender=mode_sender),
         host, port
     ):
         print(f"stick-voice-helper listening on ws://{host}:{port}")
@@ -182,46 +233,91 @@ def _start_config_server_thread(port: int):
     return t
 
 
+def _run_serial_safe(serial_cfg, runtime, on_port_ready):
+    """Run the serial loop, logging errors instead of silently crashing."""
+    def _on_serial_message(msg):
+        if isinstance(msg, Hello):
+            set_mode("serial")
+
+    try:
+        run_serial_loop(
+            serial_cfg,
+            runtime,
+            on_port_ready=on_port_ready,
+            on_message=_on_serial_message,
+        )
+    except Exception as exc:
+        print(f"[serial] loop exited: {exc}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.once:
         return 0
 
     command = args.command or "websocket"
-    if command == "websocket":
-        async def run_all():
-            # Start config HTTP server if available
-            try:
-                from stick_voice_helper.web_config import start_config_server
-                await asyncio.gather(
-                    serve_forever(args.host, args.port, language=args.language),
-                    start_config_server(port=args.config_port),
-                )
-            except ImportError:
-                # web_config not available, just run WS server
-                await serve_forever(args.host, args.port, language=args.language)
 
-        asyncio.run(run_all())
-        return 0
+    if command in ("serial", "websocket"):
+        _current_mode["mode"] = command
 
-    if command == "serial":
+        language = getattr(args, "language", "zh")
+        config_port = getattr(args, "config_port", 8080)
+
         runtime = BotRuntime(
             action_runner=MacOsActionRunner(),
-            asr_backend=SenseVoiceAsrBackend(language=args.language),
+            asr_backend=SenseVoiceAsrBackend(language=language),
         )
+        mode_sender = ModeAwareStatusSender()
+        runtime._send_status_fn = mode_sender.send_status
 
-        # Start HTTP config server in background thread if enabled
-        config_thread = None
-        if args.config_port > 0:
-            config_thread = _start_config_server_thread(args.config_port)
+        # Serial port: only the `serial` subcommand has --port for the serial
+        # device.  For `websocket` --port means the WS port, so default to None
+        # (auto-detect).
+        serial_port_arg = getattr(args, "port", None) if command == "serial" else None
+        serial_cfg = SerialPortConfig(
+            port=serial_port_arg,
+            baud=getattr(args, "baud", 115200),
+        )
+        ws_host = getattr(args, "host", "0.0.0.0")
+        ws_port = getattr(args, "port", 8765) if command == "websocket" else 8765
 
-        try:
-            run_serial_loop(
-                SerialPortConfig(port=args.port, baud=args.baud),
-                runtime,
+        def _on_serial_ready(serial_port, send_status_fn):
+            mode_sender.set_serial(send_status_fn)
+            try:
+                from stick_voice_helper.web_config import serial_bridge
+                port_name = serial_port.name if hasattr(serial_port, "name") else str(serial_port)
+                serial_bridge.set_serial(serial_port, port_name)
+            except ImportError:
+                pass
+
+        async def run_all():
+            loop = asyncio.get_event_loop()
+
+            # Start serial loop in a background thread.
+            serial_future = loop.run_in_executor(
+                None,
+                lambda: _run_serial_safe(
+                    serial_cfg, runtime, _on_serial_ready,
+                ),
             )
-        finally:
-            pass
+
+            tasks = [
+                serve_forever(
+                    ws_host, ws_port, language=language,
+                    runtime=runtime, mode_sender=mode_sender,
+                ),
+                serial_future,
+            ]
+            if config_port > 0:
+                try:
+                    from stick_voice_helper.web_config import start_config_server
+                    tasks.append(start_config_server(port=config_port))
+                except ImportError:
+                    pass
+
+            await asyncio.gather(*tasks)
+
+        asyncio.run(run_all())
         return 0
 
     if command == "config":

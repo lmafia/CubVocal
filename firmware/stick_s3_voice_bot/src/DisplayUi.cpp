@@ -20,7 +20,8 @@ static bool usesReadySprite(UiState s) {
 }
 
 static bool usesWaitSprite(UiState s) {
-  return s == UiState::Wait || s == UiState::Processing || s == UiState::Sending || s == UiState::WifiConnecting;
+  return s == UiState::Wait || s == UiState::Processing || s == UiState::Sending ||
+         s == UiState::WifiConnecting || s == UiState::ConfigSaved;
 }
 
 static bool usesDoneSprite(UiState s) {
@@ -37,6 +38,7 @@ void DisplayUi::begin() {
   M5.Display.setTextDatum(middle_center);
   M5.Display.fillScreen(TFT_BLACK);
   setState(UiState::Ready);
+  last_drawn_state_ = UiState::Error;
 }
 
 void DisplayUi::setState(UiState state) {
@@ -141,7 +143,7 @@ static int bottomSheetIndex(UiState s) {
     case UiState::WifiConnecting: return 7;  // reuse WAIT
     case UiState::WifiConnected:  return 1;  // reuse CONNECTED
     case UiState::WifiReady:      return 1;  // reuse CONNECTED
-    case UiState::ConfigSaved:    return 6;  // reuse DONE
+    case UiState::ConfigSaved:    return 7;  // reuse WAIT
   }
   return 0;
 }
@@ -390,9 +392,9 @@ void DisplayUi::drawWifiInfo() {
   else if (state_ == UiState::ConfigSaved) {
     M5.Display.setTextSize(1);
     M5.Display.setTextColor(TFT_GREEN, TFT_BLACK);
-    M5.Display.drawString("Config Saved!", CX, CY + 28);
+    M5.Display.drawString("WiFi Saved", CX, CY + 28);
     M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
-    M5.Display.drawString("Rebooting...", CX, CY + 40);
+    M5.Display.drawString("Restarting...", CX, CY + 40);
   }
   else if (state_ == UiState::Error) {
     M5.Display.setTextSize(1);

@@ -91,7 +91,13 @@ class SerialBridge:
 
     @property
     def connected(self) -> bool:
-        return self._serial_port is not None
+        if self._serial_port is None:
+            return False
+        # Check the device file still exists (catches USB disconnect on macOS).
+        import os
+        if self._port_name and not os.path.exists(self._port_name):
+            return False
+        return True
 
     @property
     def port_name(self) -> str:
@@ -142,6 +148,18 @@ class SerialBridge:
                 self.last_error = str(exc)
                 return False
 
+    def send_playback(self, name: str) -> bool:
+        with self._lock:
+            if self._serial_port is None:
+                return False
+            try:
+                msg = json.dumps({"type": "playback", "name": name}, separators=(",", ":")) + "\n"
+                self._serial_port.write(msg.encode("utf-8"))
+                return True
+            except Exception as exc:
+                self.last_error = str(exc)
+                return False
+
     def send_config(self, config: dict) -> bool:
         """Send config JSON to device over serial. Returns True if sent."""
         with self._lock:
@@ -165,7 +183,7 @@ class SerialBridge:
         """Return current bridge status for the API."""
         with self._lock:
             return {
-                "serial_connected": self._serial_port is not None,
+                "serial_connected": self.connected,
                 "serial_port": self._port_name,
                 "device_name": self.device_name,
                 "device_fw": self.device_fw,
@@ -190,8 +208,11 @@ _ota_error: str = ""
 
 def ws_device_connected(device_name: str = "", firmware: str = "", ws=None) -> None:
     global _ws_connections, _ws_device_info, _ws_ref
-    _ws_connections += 1
-    _ws_ref = ws
+    if ws is not None and ws is not _ws_ref:
+        _ws_connections += 1
+        _ws_ref = ws
+    elif ws is not None:
+        _ws_ref = ws
     # Extract device IP from websocket remote_address
     device_ip = _ws_device_info.get("device_ip", "")
     if not device_ip and ws is not None:
@@ -227,12 +248,14 @@ def ws_update_device_state(state: str = "", battery: int = -1, brightness: int =
         _ota_state = "error"
 
 
-def ws_device_disconnected() -> None:
+def ws_device_disconnected(ws=None) -> None:
     global _ws_connections, _ws_device_info, _ws_ref
-    _ws_connections = max(0, _ws_connections - 1)
-    if _ws_connections == 0:
+    if ws is None or ws is _ws_ref:
+        _ws_connections = 0
         _ws_device_info = {}
         _ws_ref = None
+    else:
+        _ws_connections = max(0, _ws_connections - 1)
 
 
 async def handle_config_page(request: web.Request) -> web.Response:
@@ -285,6 +308,27 @@ async def handle_device_config_api(request: web.Request) -> web.Response:
             pass
 
     return web.json_response({"status": "ok", "sent": sent, "config": config})
+
+
+async def handle_claude_permission_prompt_api(request: web.Request) -> web.Response:
+    sent = False
+    transport = "none"
+    if _ws_ref is not None:
+        try:
+            await _ws_ref.send(json.dumps({"type": "playback", "name": "permission_prompt"}, separators=(",", ":")))
+            sent = True
+            transport = "websocket"
+        except Exception as exc:
+            serial_bridge.last_error = f"websocket playback send failed: {exc}"
+            ws_device_disconnected(_ws_ref)
+    elif serial_bridge.connected:
+        loop = asyncio.get_event_loop()
+        sent = await loop.run_in_executor(None, serial_bridge.send_playback, "permission_prompt")
+        if sent:
+            transport = "serial"
+
+    print(f"[claude] permission prompt playback sent={sent} transport={transport}")
+    return web.json_response({"status": "ok", "sent": sent, "transport": transport})
 
 
 async def handle_ota_api(request: web.Request) -> web.Response:
@@ -387,8 +431,15 @@ async def handle_config_api(request: web.Request) -> web.Response:
 
 async def handle_status_api(request: web.Request) -> web.Response:
     bridge_status = serial_bridge.get_status()
+    # Import mode from server module.
+    try:
+        from stick_voice_helper.server import get_mode
+        current_mode = get_mode()
+    except ImportError:
+        current_mode = "unknown"
     return web.json_response({
         "local_ip": _get_local_ip(),
+        "mode": current_mode,
         "config": request.app.get("config", {}),
         "device_config": request.app.get("device_config", {}),
         "ws_connections": _ws_connections,
@@ -400,6 +451,27 @@ async def handle_status_api(request: web.Request) -> web.Response:
         },
         **bridge_status,
     })
+
+
+async def handle_mode_api(request: web.Request) -> web.Response:
+    """GET returns current mode; POST switches mode."""
+    try:
+        from stick_voice_helper.server import get_mode, set_mode
+    except ImportError:
+        return web.json_response({"status": "error", "message": "server module not available"}, status=500)
+
+    if request.method == "POST":
+        data = await request.json()
+        new_mode = data.get("mode", "")
+        if new_mode not in ("serial", "websocket"):
+            return web.json_response(
+                {"status": "error", "message": "mode must be 'serial' or 'websocket'"},
+                status=400,
+            )
+        set_mode(new_mode)
+        print(f"[config] mode switched to {new_mode}")
+
+    return web.json_response({"status": "ok", "mode": get_mode()})
 
 
 CONFIG_PAGE_HTML = """<!DOCTYPE html>
@@ -450,6 +522,7 @@ CONFIG_PAGE_HTML = """<!DOCTYPE html>
   .dot-busy { background: var(--terracotta); color: rgba(201,100,66,0.18); animation: pulse 1.2s infinite; }
   .dot-err { background: var(--error); color: rgba(181,51,51,0.16); }
   @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
+
 
   .conn-label { font-size: 14px; font-weight: 500; color: var(--charcoal); }
   .conn-detail { font-size: 12px; color: var(--stone); margin-top: 6px; }
@@ -597,37 +670,38 @@ function updateStatus(d) {
   const infoCard = document.getElementById('infoCard');
   const infoRows = document.getElementById('infoRows');
 
-  let state = '', battery = -1, brightness = -1, name = '', fw = '';
-  let connected = false, mode = '', modeDetail = '';
+  // Collect info from both transports
+  const serialOk = d.serial_connected;
+  const wsOk = d.ws_connections > 0 && d.ws_device_info && d.ws_device_info.device_ip;
+  const connected = serialOk || wsOk;
 
-  if (d.serial_connected) {
-    connected = true; mode = 'USB Serial'; modeDetail = d.serial_port || '';
-    name = d.device_name || ''; fw = d.device_fw || '';
-    state = d.device_state || ''; battery = d.battery ?? -1; brightness = d.brightness ?? -1;
-    serialConnected = true;
-    document.getElementById('btn').textContent = "Save & Push to Device";
-    document.getElementById('btn').disabled = false;
-  } else if (d.ws_connections > 0) {
-    connected = true; mode = 'WiFi (WebSocket)';
-    if (d.ws_device_info) {
-      name = d.ws_device_info.device_name || '';
-      fw = d.ws_device_info.firmware || '';
-      state = d.ws_device_info.state || '';
-      battery = d.ws_device_info.battery ?? -1;
-      brightness = d.ws_device_info.brightness ?? -1;
-    }
-    serialConnected = false;
-    document.getElementById('btn').textContent = "Save Configuration";
-  } else {
-    serialConnected = false;
-    document.getElementById('btn').textContent = "Save Configuration";
+  // State — prefer WS (it has real-time device state), fall back to serial
+  let state = '', battery = -1, brightness = -1, name = '', fw = '';
+  if (wsOk) {
+    name = d.ws_device_info.device_name || '';
+    fw = d.ws_device_info.firmware || '';
+    state = d.ws_device_info.state || '';
+    battery = d.ws_device_info.battery ?? -1;
+    brightness = d.ws_device_info.brightness ?? -1;
+  } else if (serialOk) {
+    name = d.device_name || '';
+    fw = d.device_fw || '';
+    state = d.device_state || '';
+    battery = d.battery ?? -1;
+    brightness = d.brightness ?? -1;
   }
 
-  // Connection line
-  if (connected) {
+  serialConnected = serialOk;
+  document.getElementById('btn').textContent = serialOk ? "Save & Push to Device" : "Save Configuration";
+
+  // Connection line — show all active transports
+  const conns = [];
+  if (serialOk) conns.push('USB Serial');
+  if (wsOk) conns.push('WiFi');
+  if (conns.length) {
     const dotClass = (state === 'recording' || state === 'processing') ? 'dot-busy' : 'dot-ok';
-    connLine.innerHTML = '<span class="dot ' + dotClass + '"></span><span class="conn-label">' + mode + '</span>';
-    connDetail.textContent = modeDetail ? 'Connected on ' + modeDetail : 'Connected';
+    connLine.innerHTML = '<span class="dot ' + dotClass + '"></span><span class="conn-label">' + conns.join(' + ') + '</span>';
+    connDetail.textContent = 'Connected';
   } else {
     connLine.innerHTML = '<span class="dot dot-off"></span><span class="conn-label">Disconnected</span>';
     connDetail.textContent = 'Plug in via USB or configure WiFi';
@@ -665,15 +739,12 @@ function updateStatus(d) {
     brightRow.style.display = 'none';
   }
 
-  // Info card
+  // Info card — show all available info from both connections
   let rows = '';
   if (name) rows += '<div class="info-row"><span>Device</span><strong>' + name + '</strong></div>';
   if (fw) rows += '<div class="info-row"><span>Firmware</span><code>' + fw + '</code></div>';
-  // Device IP — from WS connection or from device heartbeat
-  let devIp = '';
-  if (d.ws_device_info && d.ws_device_info.device_ip) devIp = d.ws_device_info.device_ip;
-  if (devIp) rows += '<div class="info-row"><span>Device IP</span><code>' + devIp + '</code></div>';
-  if (modeDetail) rows += '<div class="info-row"><span>Port</span><code>' + modeDetail + '</code></div>';
+  if (wsOk && d.ws_device_info.device_ip) rows += '<div class="info-row"><span>Device IP</span><code>' + d.ws_device_info.device_ip + '</code></div>';
+  if (serialOk && d.serial_port) rows += '<div class="info-row"><span>USB Port</span><code>' + d.serial_port + '</code></div>';
   if (d.local_ip) rows += '<div class="info-row"><span>Mac IP</span><code>' + d.local_ip + '</code></div>';
   if (rows) {
     infoCard.style.display = 'block';
@@ -839,8 +910,11 @@ async def start_config_server(host: str = "0.0.0.0", port: int = 8080) -> None:
     app.router.add_post("/api/config", handle_config_api)
     app.router.add_post("/api/device-config", handle_device_config_api)
     app.router.add_post("/api/brightness", handle_brightness_api)
+    app.router.add_post("/claude/permission-prompt", handle_claude_permission_prompt_api)
     app.router.add_post("/api/ota", handle_ota_api)
     app.router.add_get("/api/ota/status", handle_ota_status_api)
+    app.router.add_get("/api/mode", handle_mode_api)
+    app.router.add_post("/api/mode", handle_mode_api)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, host, port)

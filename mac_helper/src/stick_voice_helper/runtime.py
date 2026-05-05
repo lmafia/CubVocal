@@ -37,6 +37,7 @@ def make_ws_status_fn(websocket) -> Callable[[str], None]:
 
 
 class BotRuntime:
+
     def __init__(
         self,
         action_runner: ActionRunner,
@@ -47,6 +48,7 @@ class BotRuntime:
         self.asr_backend = asr_backend
         self.session = DeviceSession()
         self._send_status_fn = send_status_fn
+        self._cancelled = False
 
     def _send_status(self, state: str) -> None:
         if self._send_status_fn is not None:
@@ -54,24 +56,40 @@ class BotRuntime:
 
     def handle_control(self, message: ControlMessage) -> CompletedAudio | None:
         if isinstance(message, ButtonEvent):
+            if message.event == "cancel":
+                self._cancelled = True
+                print("[audio] cancelled by device")
+                return None
             handle_button_event(self.action_runner, message.event)
             return None
 
         if isinstance(message, AudioStart):
+            self._cancelled = False
             print(f"[audio] recording started ({message.sample_rate}Hz)")
 
         if isinstance(message, AudioStop):
-            print("[audio] recording stopped, processing...")
-            self._send_status("processing")
+            if self._cancelled:
+                print("[audio] recording stopped, cancelled")
+            else:
+                print("[audio] recording stopped, processing...")
+                self._send_status("processing")
 
         result = self.session.handle_control(message)
         if isinstance(result, CompletedAudio):
             print(f"[audio] captured {len(result.pcm)} bytes ({len(result.pcm) / 32000:.1f}s)")
+            if self._cancelled:
+                print("[audio] cancelled, skipping transcription")
+                self._send_status("cancelled")
+                return result
             if result.pcm:
                 print("[audio] transcribing...")
                 try:
                     transcript = self.asr_backend.transcribe(result)
                     print(f"[audio] transcript: {transcript!r}")
+                    if self._cancelled:
+                        print("[audio] cancelled during transcription, skipping paste")
+                        self._send_status("cancelled")
+                        return result
                     if transcript:
                         self._send_status("sending")
                         self.action_runner.paste_text(transcript)

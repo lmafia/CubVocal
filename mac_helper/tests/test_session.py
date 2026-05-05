@@ -69,3 +69,32 @@ def test_hello_updates_device_metadata():
     assert session.device == "stick-s3"
     assert session.firmware == "0.1.0"
 
+
+def test_get_recorded_pcm_returns_accumulated_bytes():
+    session = DeviceSession()
+
+    assert session.get_recorded_pcm() == b""
+
+    session.handle_control(AudioStart(sample_rate=16000, channels=1, audio_format="pcm_s16le"))
+    session.handle_binary(b"abc")
+    assert session.get_recorded_pcm() == b"abc"
+
+    session.handle_binary(b"def")
+    assert session.get_recorded_pcm() == b"abcdef"
+
+    session.handle_control(AudioStop())
+    assert session.get_recorded_pcm() == b""
+
+
+def test_get_recording_meta_returns_metadata_while_recording():
+    session = DeviceSession()
+
+    assert session.get_recording_meta() is None
+
+    session.handle_control(AudioStart(sample_rate=16000, channels=1, audio_format="pcm_s16le"))
+    meta = session.get_recording_meta()
+    assert meta == {"sample_rate": 16000, "channels": 1, "audio_format": "pcm_s16le"}
+
+    session.handle_control(AudioStop())
+    assert session.get_recording_meta() is None
+

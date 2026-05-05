@@ -84,6 +84,20 @@ class DeviceSession:
             return
         self._recording.pcm.extend(frame)
 
+    def get_recorded_pcm(self) -> bytes:
+        if self._recording is None:
+            return b""
+        return bytes(self._recording.pcm)
+
+    def get_recording_meta(self) -> dict | None:
+        if self._recording is None:
+            return None
+        return {
+            "sample_rate": self._recording.sample_rate,
+            "channels": self._recording.channels,
+            "audio_format": self._recording.audio_format,
+        }
+
     def _finish_recording(self) -> CompletedAudio | None:
         if self._recording is None:
             return None

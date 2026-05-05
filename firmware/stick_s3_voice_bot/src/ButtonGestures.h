@@ -11,7 +11,7 @@ enum class ButtonGesture {
 
 class ButtonGestures {
  public:
-  ButtonGestures(uint32_t double_click_ms = 300, uint32_t long_press_ms = 700);
+  ButtonGestures(uint32_t double_click_ms = 500, uint32_t long_press_ms = 700);
 
   ButtonGesture update(bool pressed, uint32_t now_ms);
 

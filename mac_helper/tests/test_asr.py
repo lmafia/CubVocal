@@ -1,6 +1,6 @@
 import pytest
 
-from stick_voice_helper.asr import FakeAsrBackend
+from stick_voice_helper.asr import FakeAsrBackend, default_sensevoice_model
 from stick_voice_helper.session import CompletedAudio
 
 
@@ -16,3 +16,9 @@ def test_fake_asr_backend_returns_configured_text():
 
     assert backend.transcribe(audio) == "你好 codex"
     assert backend.last_audio == audio
+
+
+def test_default_sensevoice_model_falls_back_to_modelscope_id():
+    assert default_sensevoice_model() == "iic/SenseVoiceSmall"
+
+

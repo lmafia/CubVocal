@@ -26,3 +26,5 @@ def test_audio_stop_transcribes_and_pastes_text():
     assert asr.last_audio is not None
     assert asr.last_audio.pcm == b"\x00\x00\x01\x00"
     assert actions.events == [("paste_text", "recognized text")]
+
+
