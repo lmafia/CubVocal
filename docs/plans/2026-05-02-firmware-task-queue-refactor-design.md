@@ -4,7 +4,7 @@
 
 The firmware currently works, but `main.cpp` coordinates buttons, UI, audio capture, transport, power management, and OTA directly. This makes new features harder to add and makes resource conflicts, especially mic/speaker/display/transport interactions, harder to reason about.
 
-This refactor applies the task/queue/state-machine architecture from `vibecat_queue_refactor_architecture.md` as architecture guidance only. Current product behavior remains authoritative. Existing firmware features must be preserved.
+This refactor applies the task/queue/state-machine architecture from `docs/plans/vibecat_queue_refactor_architecture.md` as architecture guidance only. Current product behavior remains authoritative. Existing firmware features must be preserved.
 
 ## Goals
 
