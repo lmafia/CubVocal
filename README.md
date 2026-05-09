@@ -1,4 +1,4 @@
-# M5Stack StickS3 Voice Approval Bot
+# CubVocal
 
 Handheld M5Stack StickS3 controller for Mac-local voice input and Codex/Claude Code approval shortcuts.
 
