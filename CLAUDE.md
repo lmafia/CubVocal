@@ -4,18 +4,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-M5Stack StickS3 handheld voice approval bot. Streams audio from the device to a Mac helper for local ASR (whisper.cpp) and sends desktop automation keystrokes to Codex/Claude Code approval prompts.
+CubVocal — M5Stack StickS3 handheld voice controller. Streams audio from the device to a Mac helper for local ASR (SenseVoiceSmall) and sends desktop automation keystrokes to Codex/Claude Code approval prompts.
 
-Data flow: `StickS3 mic/buttons -> USB serial -> Mac helper -> whisper.cpp ASR / osascript keystrokes`
+Data flow: `StickS3 mic/buttons -> USB Serial or WiFi -> Mac helper -> local ASR / osascript keystrokes`
 
 ## Repository Layout
 
-- `firmware/stick_s3_voice_bot/` — ESP32-S3 Arduino firmware (C++)
+- `firmware/` — ESP32-S3 Arduino firmware (C++, PlatformIO)
 - `mac_helper/` — Python Mac helper (packaged with hatchling, src layout)
 - `mac_helper/src/stick_voice_helper/` — all Python modules
 - `mac_helper/tests/` — pytest tests (mirror source modules)
 - `models/` — whisper.cpp GGML model files (gitignored)
 - `docs/plans/` — design and implementation notes
+- `app/` — cross-platform desktop app (planned)
 
 ## Commands
 
@@ -55,7 +56,7 @@ python -m pytest tests/test_actions.py::test_handle_approval_yes
 ### Firmware
 
 ```bash
-cd firmware/stick_s3_voice_bot
+cd firmware
 pio run          # build
 pio run -t upload  # flash to device
 pio device monitor # serial monitor
@@ -112,3 +113,42 @@ Core modules:
 ## macOS Requirements
 
 Accessibility permission for the terminal/app running the helper (needed for osascript keystroke sending). Check with `doctor` subcommand.
+
+<!-- code-review-graph MCP tools -->
+## MCP Tools: code-review-graph
+
+**IMPORTANT: This project has a knowledge graph. ALWAYS use the
+code-review-graph MCP tools BEFORE using Grep/Glob/Read to explore
+the codebase.** The graph is faster, cheaper (fewer tokens), and gives
+you structural context (callers, dependents, test coverage) that file
+scanning cannot.
+
+### When to use graph tools FIRST
+
+- **Exploring code**: `semantic_search_nodes` or `query_graph` instead of Grep
+- **Understanding impact**: `get_impact_radius` instead of manually tracing imports
+- **Code review**: `detect_changes` + `get_review_context` instead of reading entire files
+- **Finding relationships**: `query_graph` with callers_of/callees_of/imports_of/tests_for
+- **Architecture questions**: `get_architecture_overview` + `list_communities`
+
+Fall back to Grep/Glob/Read **only** when the graph doesn't cover what you need.
+
+### Key Tools
+
+| Tool | Use when |
+|------|----------|
+| `detect_changes` | Reviewing code changes — gives risk-scored analysis |
+| `get_review_context` | Need source snippets for review — token-efficient |
+| `get_impact_radius` | Understanding blast radius of a change |
+| `get_affected_flows` | Finding which execution paths are impacted |
+| `query_graph` | Tracing callers, callees, imports, tests, dependencies |
+| `semantic_search_nodes` | Finding functions/classes by name or keyword |
+| `get_architecture_overview` | Understanding high-level codebase structure |
+| `refactor_tool` | Planning renames, finding dead code |
+
+### Workflow
+
+1. The graph auto-updates on file changes (via hooks).
+2. Use `detect_changes` for code review.
+3. Use `get_affected_flows` to understand impact.
+4. Use `query_graph` pattern="tests_for" to check coverage.

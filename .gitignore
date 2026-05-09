@@ -10,7 +10,7 @@ build/
 
 # PlatformIO
 .platformio/
-firmware/stick_s3_voice_bot/.pio/
+firmware/.pio/
 
 # Models
 models/
@@ -27,3 +27,6 @@ models/
 
 # Logs
 *.log
+# Added by code-review-graph
+.code-review-graph/
+firmware/output/

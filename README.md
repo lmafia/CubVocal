@@ -36,7 +36,7 @@ StickS3 mic/buttons -> USB Serial or WiFi -> Mac helper -> local ASR / desktop a
 
 ## Layout
 
-- `firmware/stick_s3_voice_bot/` — ESP32-S3 Arduino firmware (C++, FreeRTOS tasks)
+- `firmware/` — ESP32-S3 Arduino firmware (C++, FreeRTOS tasks)
 - `mac_helper/` — Python Mac helper (ASR, actions, web config)
 - `docs/plans/` — design and implementation notes
 
@@ -68,7 +68,7 @@ Open `http://localhost:8080/config` for the web dashboard — shows device statu
 ### Firmware
 
 ```bash
-cd firmware/stick_s3_voice_bot
+cd firmware
 pio run            # build
 pio run -t upload  # flash to device
 pio device monitor # serial monitor
