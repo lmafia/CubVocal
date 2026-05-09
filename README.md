@@ -1,8 +1,34 @@
 # CubVocal
 
-Handheld M5Stack StickS3 controller for Mac-local voice input and Codex/Claude Code approval shortcuts.
+## 桌上的小黄鸭，开口说话了
 
-Supports both USB serial and WiFi (WebSocket) connections — the Mac helper auto-detects which transport the device is using.
+程序员桌上都有一只小黄鸭。遇到 bug 说不清的时候，对着鸭子解释一遍。讲着讲着，思路通了。这是几十年来最朴素的调试方法——你需要的不是答案，是一个愿意听你说话的对象。
+
+但小黄鸭不会回应你。它只是沉默地蹲在那里。
+
+2026 年，程序员桌上的对象变了。不再是静态的橡皮玩具，而是一个个 AI Agent。你给它上下文，给它指令，它帮你写代码、做决策、跑流程。
+
+这些 Agent 是幼崽。什么都不懂的 cub。你喂它语料，它学会你的风格。你给它 feedback，它纠正自己的判断。你和它对话越多，它越像你。每个程序员的 Agent 都是从零开始，一点点被养大的。
+
+问题是：你用什么方式喂养它？
+
+键盘打字是冷的。切窗口、复制粘贴、敲 `y` + Enter，每次操作都是一次微小的心流中断。一天几百次 approval，注意力被切碎。
+
+CubVocal 换了一种方式。一个手掌大的设备，屏幕上有只像素猫。按住按钮，对着它说话。你的声音变成文字，直接贴到终端里。不需要键盘，不需要切窗口，不需要离开当前的思考。
+
+```text
+你的声音 → CubVocal → 你的 Agent
+```
+
+你不是在"使用工具"。你在和你的 Agent 说话。就像当年对着小黄鸭解释 bug 一样——你需要的是一个听得懂你的对象。只不过这次，它真的能回应。
+
+CubVocal 是物理接口，连接你和你的 cub。每一次语音交互都是喂养，每一次 feedback 都在塑造它。用声音养大你的 Agent。
+
+它现在是 cub，但终有一天，它会成为你最默契的搭档。
+
+---
+
+Handheld M5Stack StickS3 controller for Mac-local voice input and Codex/Claude Code approval shortcuts. Supports both USB serial and WiFi (WebSocket) connections — the Mac helper auto-detects which transport the device is using.
 
 ```text
 StickS3 mic/buttons -> USB Serial or WiFi -> Mac helper -> local ASR / desktop automation
